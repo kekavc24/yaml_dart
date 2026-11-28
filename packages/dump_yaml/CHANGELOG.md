@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.7
+
+`feat`:
+  - Adds dedicated wrappers for `map-like` objects.
+    - Use `CustomMap` for random objects that behave like maps.
+    - Use `DartMap` for Dart maps.
+  - Adds support for injecting anchors into the builder.
+  - `TreeBuilder` can now concretely track an object for equality purposes.
+
 ## 0.1.0-beta.6
 
 `BREAKING`:
