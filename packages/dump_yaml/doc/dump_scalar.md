@@ -22,7 +22,7 @@ The escaped characters are always recovered when the dumped string is parsed. Ad
 ```dart
 dumpAsYaml(
   'Bell \a with tab \t and line breaks \n \r',
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       scalarStyle: ScalarStyle.doubleQuoted,
     ),
@@ -49,7 +49,7 @@ This double quoted style is supported by YAML out of the box. All escaped charac
 ```dart
 dumpAsYaml(
   'Bell \a with tab \t and line breaks \n \r',
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       scalarStyle: ScalarStyle.doubleQuoted,
       forceInline: true,
@@ -79,7 +79,7 @@ This style, however, **\*PROHIBITS\*** any form of escaping. Only printable char
 ```dart
 dumpAsYaml(
   "Single quote ' , tab \t and line breaks\n\n",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       scalarStyle: ScalarStyle.singleQuoted,
     ),
@@ -104,7 +104,7 @@ This style is **RESTRICTED** but **LENIENT**. All escaped characters are normali
 ```dart
 dumpAsYaml(
   "Bell \a with tab \t and line breaks \n\n",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       scalarStyle: ScalarStyle.plain,
     ),
@@ -139,7 +139,7 @@ Applies `strip` chomping indicator (`-`), by default.
 ```dart
 dumpAsYaml(
   "This is a simple string",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.literal,
     ),
@@ -159,7 +159,7 @@ Applies the `keep` chomping indicator (`+`) to preserve trailing line breaks as 
 ```dart
 dumpAsYaml(
   "Woohoo! I have line breaks\n\n",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.literal,
     ),
@@ -188,7 +188,7 @@ The indentation indicator restricts the parser to consume only `n+m` spaces wher
 ```dart
 dumpAsYaml(
   " Leading space present\nin the line",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.literal,
     ),
@@ -218,7 +218,7 @@ Applies `strip` chomping indicator (`-`), by default.
 ```dart
 dumpAsYaml(
   "This is a folded\nstring",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.folded,
     ),
@@ -242,7 +242,7 @@ Similar to `ScalarStyle.literal`, the `keep` chomping indicator (`+`) is applied
 ```dart
 dumpAsYaml(
   "Folded\nalways! I have trailing line breaks\n\n",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.folded,
     ),
@@ -268,7 +268,7 @@ dumpAsYaml(
 ```dart
 dumpAsYaml(
   " Leading space present\nin the line",
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.folded,
     ),
@@ -301,7 +301,7 @@ normally. Next one not unfolded
 
 Unfolding continues after
 this line''',
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(
       scalarStyle: ScalarStyle.folded,
     ),

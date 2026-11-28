@@ -55,7 +55,7 @@ print(dumpAsYaml(['hello', 'there']));
 
 ### Streaming support
 
-Tweak the dumper to match your requirements. A simple example:
+The `YamlBuffer` uses an agnostic writer. You can provide a `StreamSink` as a target. A simple example:
 
 ```dart
 final chunks = <String>[];

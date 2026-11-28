@@ -16,7 +16,7 @@ Inline keys are dumped as implicit keys.
 ```dart
 dumpAsYaml(
   {'key': 'value'},
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       forceInline: false,
       scalarStyle: ScalarStyle.doubleQuoted,
@@ -37,7 +37,7 @@ Collections or multiline scalars are encoded with an explicit key.
 ```dart
 dumpAsYaml(
   {{'key': 'value'} : {'key': 'value'}},
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       forceInline: false,
       scalarStyle: ScalarStyle.doubleQuoted,
@@ -58,7 +58,7 @@ You can always inline flow maps. This is quite handy since some flow nodes can a
 ```dart
 dumpAsYaml(
   {{'key': 'value'} : {'key': 'value'}},
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(
       forceInline: true,
     ),
@@ -86,7 +86,7 @@ Block mappings have a low threshold for explicit keys. Keys are encoded as expli
 ```dart
 dumpAsYaml(
   {['block', 'list']: 'value' },
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(),
   ),
 );

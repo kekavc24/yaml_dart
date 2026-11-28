@@ -7,7 +7,7 @@ Flow sequences start with `[` and terminate with `]`. All entries are always dum
 ```dart
 dumpAsYaml(
   ['hello', 24, true, 24.0],
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(forceInline: false),
   ),
 );
@@ -33,7 +33,7 @@ Block sequences have no explicit starting or terminating indicators. However, en
 ```dart
 dumpAsYaml(
   ['hello', 24, true, 24.0],
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(scalarStyle: ScalarStyle.literal),
   ),
 );

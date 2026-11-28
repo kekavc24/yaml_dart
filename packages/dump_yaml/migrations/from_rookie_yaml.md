@@ -30,7 +30,7 @@ dumpObject(
 ```dart
 dumpAsYaml(
   ['hello', 24, true, {24.0: 30}],
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.block(scalarStyle: ScalarStyle.literal),
   ),
 );
@@ -52,7 +52,7 @@ dumpObject(
 ```dart
 dumpAsYaml(
   {{'key': 'value'} : {'key': 'value'}},
-  config: ConfiConfig.yaml(
+  config: Config.yaml(
     styling: TreeConfig.flow(forceInline: true),
   ),
 );
@@ -109,12 +109,14 @@ final flowSequence = YamlIterable(['in', '24', 'hours'])
   );
 
 dumpAsYaml(
-  YamlMapping({'gone': flowSequence})
+  DartMap({'gone': flowSequence})
     ..anchor = 'map'
     ..withNodeTag(localTag: mappingTag),
-  config: ConfiConfig.yaml(
-    styling: TreeConfig.flow(forceInline: true),
-  )
+  config: Config.yaml(
+    styling: TreeConfig.flow(
+      forceInline: true,
+    ),
+  ),
 );
 ```
 
@@ -157,12 +159,12 @@ final collection = [
   10,
   ScalarView(24)
     ..comments.addAll(['hello', 'scalar'])
-    ..commentStyle = .block,
+    ..commentStyle = CommentStyle.block,
 
-  YamlMapping({'key': 'value'})
+  DartMap({'key': 'value'})
     ..comments.addAll(['flow', 'map'])
     ..forceInline = true
-    ..commentStyle = .trailing,
+    ..commentStyle = CommentStyle.trailing,
 
   30,
 ];

@@ -34,7 +34,7 @@ Wrapper for mappings. All mapping must emit a sequence of `MapEntry`s at "dump" 
 ```dart
 print(
   dumpAsYaml(
-    YamlMapping(24), // Not a map.
+    DartMap(24), // Not a map.
   ),
 );
 ```
@@ -65,7 +65,7 @@ print(
       ..commentStyle = .trailing
       ..comments.addAll(['trailing', 'comments']),
 
-    YamlMapping({'key': 24, 'next': 'entry'})
+    DartMap({'key': 24, 'next': 'entry'})
       ..forceInline = true
       ..nodeStyle = NodeStyle.flow
       ..commentStyle = .trailing
