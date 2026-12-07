@@ -54,8 +54,8 @@ int consumeContent(
     return false;
   }
 
-  if (consumeCursor && !consume()) {
-    return 0;
+  if (consumeCursor) {
+    if (!consume()) return 0;
   } else {
     source.nextChar();
   }
