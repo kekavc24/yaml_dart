@@ -1,11 +1,68 @@
-import 'package:rookie_yaml/src/parser/directives/directives.dart';
+import 'package:rookie_yaml/rookie_yaml.dart' as encoding;
+import 'package:rookie_yaml/rookie_yaml.dart';
 import 'package:rookie_yaml/src/parser/document/document_events.dart';
 import 'package:rookie_yaml/src/parser/document/scalars/block/block_scalar.dart';
-import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart';
-import 'package:rookie_yaml/src/scanner/source_iterator.dart';
-import 'package:rookie_yaml/src/scanner/span.dart';
 import 'package:rookie_yaml/src/schema/yaml_comment.dart';
-import 'package:rookie_yaml/src/schema/yaml_node.dart';
+
+typedef Consumer<T> = void Function(T value);
+
+typedef UnicodeConsumer = Consumer<int>;
+
+@pragma('vm:prefer-inline')
+void consumeAll<T>(Iterable<T> produced, Consumer<T> consumer) {
+  for (final out in produced) {
+    consumer(out);
+  }
+}
+
+@pragma('vm:prefer-inline')
+void writeLF(int count, UnicodeConsumer consumer) {
+  while (count > 0) {
+    consumer(encoding.lineFeed);
+    --count;
+  }
+}
+
+/// Writes any unicode character that passes the [canConsume] predicate to the
+/// [consumer] and returns the number of characters consumed.
+///
+/// If [consumeCursor] is `true`, the current char at cursor is
+/// consumed. Otherwise, exits eagerly without consuming any more characters.
+///
+/// Avoid throwing in the [consumer].
+int consumeContent(
+  SourceIterator source, {
+  required UnicodeConsumer consumer,
+  bool consumeCursor = true,
+  bool Function(int count, int current)? canConsume,
+}) {
+  if (source.isEOF) return 0;
+
+  var consumed = 0;
+  final canPush = canConsume ?? (_, _) => true;
+
+  bool consume() {
+    final char = source.current;
+
+    if (canPush(consumed, char)) {
+      ++consumed;
+      consumer(char);
+      source.nextChar();
+      return true;
+    }
+
+    return false;
+  }
+
+  if (consumeCursor && !consume()) {
+    return 0;
+  } else {
+    source.nextChar();
+  }
+
+  while (!source.isEOF && consume()) {} // Unorthodox, I know :)
+  return consumed;
+}
 
 /// A non-existent indent level for block(-like) scalars (`plain`, `literal`,
 /// `folded`) that are affected by indent changes. Indicates that the said
