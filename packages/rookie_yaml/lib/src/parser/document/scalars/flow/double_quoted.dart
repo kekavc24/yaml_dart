@@ -1,29 +1,53 @@
 import 'package:rookie_yaml/src/parser/delegates/one_pass_scalars/efficient_scalar_delegate.dart';
 import 'package:rookie_yaml/src/parser/document/scalars/flow/flow_scalar_utils.dart';
 import 'package:rookie_yaml/src/parser/parser_utils.dart';
+import 'package:rookie_yaml/src/parser/separation.dart';
 import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart';
+import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart'
+    as encoding;
 import 'package:rookie_yaml/src/scanner/source_iterator.dart';
 import 'package:rookie_yaml/src/schema/yaml_node.dart';
 
-Never _doubleQuoteException(
-  SourceIterator iterator,
-  String message,
-) => throwWithSingleOffset(
-  iterator,
+const _utf8Marker = 0x78;
+const _utf16Marker = 0x75;
+const _utf32Marker = 0x55;
 
-  // Defaults to a closing quote exceptions
-  message: message,
-  offset: iterator.currentLineInfo.current,
-);
+/// Returns the number of hex digits represent by the escaped unicode.
+///   - `x` - 8 bit Unicode, 2 hex digits
+///   - `u` - 16 bit Unicode, 4 hex digits
+///   - `U` - 32 bit Unicode, 8 hex digits
+///
+/// Returns `null` otherwise.
+int? _checkHexWidth(int unicode) => switch (unicode) {
+  _utf8Marker => 2,
+  _utf16Marker => 4,
+  _utf32Marker => 8,
+  _ => null,
+};
 
-Never _closingQuoteException(
-  SourceIterator iterator,
-) => throwWithApproximateRange(
-  iterator,
-  message: 'Expected a closing quote (") after the last character',
-  current: iterator.currentLineInfo.current,
-  charCountBefore: iterator.current.isLineBreak() ? 1 : 0,
-);
+/// Resolves an escaped character in a double quoted string to its unescaped
+/// form in unicode
+int? _resolveDoubleQuotedEscaped(int unicode) => switch (unicode) {
+  encoding.backSlash ||
+  encoding.slash ||
+  encoding.space ||
+  encoding.tab ||
+  encoding.doubleQuote => unicode,
+  0x30 => encoding.unicodeNull, // 0
+  0x61 => encoding.bell, // a
+  0x65 => encoding.asciiEscape, // e
+  0x4E => encoding.nextLine, // N
+  0x5F => encoding.nbsp, // _
+  0x4C => encoding.lineSeparator, // L
+  0x50 => encoding.paragraphSeparator, // P
+  0x62 => encoding.backspace, // b
+  0x74 => encoding.tab, // t
+  0x6E => encoding.lineFeed, // n
+  0x76 => encoding.verticalTab, // v
+  0x66 => encoding.formFeed, // f
+  0x72 => encoding.carriageReturn, // r
+  _ => null,
+};
 
 /// Parses a scalar with [ScalarStyle.doubleQuoted].
 ///
@@ -59,97 +83,241 @@ PreScalar parseDoubleQuoted(
 /// from the [iterator]. Always calls [onParsingComplete] and returns the
 /// object [T] after the closing quote has been skipped.
 ParsedScalarInfo doubleQuotedParser(
-  SourceIterator iterator, {
-  required CharWriter buffer,
+  SourceIterator source, {
+  required UnicodeConsumer buffer,
   required int indent,
   required bool isImplicit,
 }) {
-  if (iterator.current != doubleQuote) {
-    _doubleQuoteException(iterator, 'Expected an opening double quote (")');
+  var quotes = 0;
+
+  if (source.current != encoding.doubleQuote) {
+    return throwWithSingleOffset(
+      source,
+      offset: source.currentLineInfo.current,
+      message: 'A double-quoted scalar must start with a ["]',
+    );
+  } else {
+    ++quotes;
+    source.nextChar();
   }
 
-  var quoteCount = 1;
-  iterator.nextChar();
+  final separationBuffer = <int>[];
   var foundLineBreak = false;
 
-  // Inject variables directly
-  void foldDoubleQuoted() {
-    foundLineBreak =
-        foldQuotedFlowScalar(
-          iterator,
-          scalarBuffer: buffer,
-          minIndent: indent,
-          isImplicit: isImplicit,
-          resumeOnEscapedLineBreak: true,
-        ) ||
-        foundLineBreak;
-  }
+  lexer:
+  while (!source.isEOF && quotes <= 2) {
+    var char = source.current;
 
-  dQuotedLoop:
-  while (!iterator.isEOF && quoteCount != 2) {
-    final current = iterator.current;
+    switch (char) {
+      // Terminate scalar.
+      terminate:
+      case encoding.doubleQuote:
+        ++quotes;
+        source.nextChar();
+        break lexer;
 
-    switch (current) {
-      // Tracks number of times we saw an unescaped `double quote`
-      case doubleQuote:
-        ++quoteCount;
-        iterator.nextChar();
-
-      // Implicit keys are restricted to a single line
-      case carriageReturn || lineFeed when isImplicit:
-        break dQuotedLoop;
-
-      // Attempt to fold or parsed escaped
-      case backSlash:
-        {
-          if (iterator.peekNextChar().isNotNullAnd((c) => c.isLineBreak())) {
-            foldDoubleQuoted();
-            break;
-          }
-
-          _parseEscaped(iterator, buffer: buffer);
-        }
-
-      // Ensure the `---` or `...` combination is never used in quoted scalars
-      case blockSequenceEntry || period
+      // Document markers
+      case encoding.blockSequenceEntry || encoding.period
           when indent == 0 &&
-              iterator.before.isNotNullAnd((c) => c.isLineBreak()) &&
-              iterator.peekNextChar() == current:
+              source.before.isNullOr((c) => c.isLineBreak()) &&
+              source.peekNextChar() == char:
         {
           throwIfDocEndInQuoted(
-            iterator,
-            onDocMissing: (missed) => bufferHelper(missed, buffer),
+            source,
+            onDocMissing: (missed) => consumeAll(missed, buffer),
             quoteChar: doubleQuote,
           );
         }
 
-      // Always fold by default if not escaped
-      case space || tab || carriageReturn || lineFeed:
-        foldDoubleQuoted();
+      // Consume separation. We want to capture any trailing whitespaces.
+      separation:
+      case encoding.space || encoding.tab:
+        consumeContent(
+          source,
+          consumer: separationBuffer.add,
+          canConsume: (_, current) => current.isWhiteSpace(),
+        );
+
+      // Folding
+      folding:
+      case encoding.lineFeed || encoding.carriageReturn:
+        {
+          if (isImplicit) {
+            throwWithSingleOffset(
+              source,
+              offset: source.currentLineInfo.current,
+              message:
+                  'An implicit double-quoted scalar cannot span multiple '
+                  'lines',
+            );
+          }
+
+          separationBuffer.clear(); // Trailing white spaces not allowed.
+          var breaks = 0;
+
+          while (source.current.isLineBreak()) {
+            final (indent: scannedIndent, :lineBreakCount) = scanToParsableChar(
+              source,
+              maxIndent: indent,
+            );
+
+            if (scannedIndent == null || scannedIndent < indent) {
+              throwWithSingleOffset(
+                source,
+                offset: source.currentLineInfo.current,
+                message:
+                    'Expected to find ["] that terminates the double-quoted'
+                    ' scalar',
+              );
+            }
+
+            scanSeparationInline(source); // Trim any leading whitespace.
+            breaks += lineBreakCount;
+          }
+
+          breaks <= 1 ? buffer(encoding.space) : writeLF(breaks - 1, buffer);
+          foundLineBreak = true;
+        }
+
+      // Normalize escaped characters.
+      escaped:
+      case encoding.backSlash:
+        {
+          if (source.peekNextChar() == null) {
+            throwWithSingleOffset(
+              source,
+              offset: source.currentLineInfo.current,
+              message: r'Dangling "\" not allowed in double-quoted scalars',
+            );
+          }
+
+          source.nextChar();
+          char = source.current;
+
+          // Flush the separation buffer if line break is escaped.
+          if (char.isLineBreak()) {
+            consumeAll(separationBuffer, buffer);
+            separationBuffer.clear();
+
+            // Manually exclude the line break
+            source.nextChar();
+            final manualIndent = scanIndent(source, max: indent);
+
+            if (manualIndent == null || manualIndent < indent) {
+              throwWithSingleOffset(
+                source,
+                offset: source.currentLineInfo.current,
+                message:
+                    'Expected to find ["] that terminates the double-quoted'
+                    ' scalar',
+              );
+            }
+
+            scanSeparationInline(source);
+            break;
+          } else if (_checkHexWidth(char) case final count?) {
+            // Attempt to normalize hex characters.
+            var hexToRead = count;
+            var normalized = 0;
+
+            do {
+              source.nextChar();
+              char = source.current;
+
+              if (!char.isHexDigit()) {
+                throwWithSingleOffset(
+                  source,
+                  offset: source.currentLineInfo.current,
+                  message:
+                      'Invalid hex character found in unicode escape '
+                      'sequence',
+                );
+              }
+
+              --hexToRead;
+              normalized =
+                  (normalized << 4) |
+                  (char > encoding.asciiNine
+                      ? (10 +
+                            (char -
+                                (char > encoding.capF
+                                    ? encoding.lowerA
+                                    : encoding.capA)))
+                      : (char - encoding.asciiZero));
+            } while (hexToRead > 0 && !source.isEOF);
+
+            if (hexToRead > 0) {
+              throwWithApproximateRange(
+                source,
+                message:
+                    '$hexToRead digit(s) missing from unicode escape'
+                    ' sequence',
+                current: source.currentLineInfo.current,
+                charCountBefore: (count - hexToRead) + 2, // Include escape seq
+              );
+            }
+
+            buffer(normalized);
+            source.nextChar();
+            separationBuffer.clear(); // Dead content
+            break;
+          } else if (_resolveDoubleQuotedEscaped(char) case final escaped?) {
+            buffer(escaped);
+            source.nextChar();
+            separationBuffer.clear(); // Dead content
+            break;
+          }
+
+          throwWithSingleOffset(
+            source,
+            offset: source.currentLineInfo.current,
+            message:
+                'Unknown escape sequence found in the double-quoted scalar',
+          );
+        }
 
       default:
         {
-          buffer(current);
+          consumeAll(separationBuffer, buffer);
+          separationBuffer.clear();
 
-          final OnChunk(:sourceEnded) = iterateAndChunk(
-            iterator,
-            onChar: buffer,
-            exitIf: (_, current) =>
-                current.isWhiteSpace() ||
-                current.isLineBreak() ||
-                current == doubleQuote ||
-                current == backSlash,
-          );
+          while (true) {
+            if (!char.isPrintable()) {
+              throwWithSingleOffset(
+                source,
+                offset: source.currentLineInfo.current,
+                message:
+                    'Double-quoted scalars are restricted to the printable '
+                    'character set',
+              );
+            }
 
-          if (sourceEnded) {
-            break dQuotedLoop;
+            buffer(char);
+            source.nextChar();
+            char = source.current;
+
+            if (iteratedIsEOF(char)) {
+              break lexer;
+            } else if (char.isWhiteSpace()) {
+              continue separation;
+            } else if (char.isLineBreak()) {
+              continue folding;
+            } else if (char == encoding.doubleQuote) {
+              continue terminate;
+            } else if (char == encoding.backSlash) {
+              continue escaped;
+            }
           }
         }
     }
   }
 
-  if (quoteCount != 2) {
-    _closingQuoteException(iterator);
+  if (quotes < 2) {
+    throwWithSingleOffset(
+      source,
+      offset: source.currentLineInfo.current,
+      message: 'Missing closing quote ["] for the scalar',
+    );
   }
 
   return (
@@ -159,74 +327,6 @@ ParsedScalarInfo doubleQuotedParser(
     hasLineBreak: foundLineBreak,
     indentDidChange: false,
     indentOnExit: seamlessIndentMarker,
-    end: iterator.currentLineInfo.current,
-  );
-}
-
-/// Parses an escaped character present in a double quoted string.
-void _parseEscaped(SourceIterator iterator, {required CharWriter buffer}) {
-  iterator.nextChar();
-
-  if (iterator.isEOF) {
-    _closingQuoteException(iterator);
-  }
-
-  final charAfterEscape = iterator.current;
-
-  // Attempt to resolve as an hex
-  if (checkHexWidth(charAfterEscape) case int hexWidth) {
-    var hexToRead = hexWidth;
-    var hexCode = 0;
-
-    void convertRollingHex(int code) {
-      hexCode =
-          (hexCode << 4) |
-          (code > asciiNine
-              ? (10 + (code - (code > capF ? lowerA : capA)))
-              : (code - asciiZero));
-    }
-
-    iterator.nextChar(); // Point the hex character
-
-    while (hexToRead > 0 && !iterator.isEOF) {
-      final hexChar = iterator.current;
-
-      if (!hexChar.isHexDigit()) {
-        _doubleQuoteException(iterator, 'Invalid hex digit found!');
-      }
-
-      --hexToRead;
-      convertRollingHex(hexChar);
-      iterator.nextChar();
-    }
-
-    // Must read all expected hex characters to be valid
-    if (hexToRead > 0) {
-      throwWithApproximateRange(
-        iterator,
-        message: '$hexToRead hex digit(s) are missing.',
-        current: iterator.currentLineInfo.current,
-
-        // If no characters were read, we can safely assume the offset will
-        // point to the hex width identifier (x, u or U). In this case, we just
-        // include the previous character. In all other cases, we have to
-        // highlight all the other characters read and hex width identifiers.
-        charCountBefore: (hexWidth - hexToRead) + 1,
-      );
-    }
-
-    buffer(hexCode); // Will never be null if [hexToRead] is 0
-    return;
-  } else if (resolveDoubleQuotedEscaped(charAfterEscape) case int escaped) {
-    buffer(escaped);
-    iterator.nextChar();
-    return;
-  }
-
-  throwWithApproximateRange(
-    iterator,
-    message: 'Unknown escaped character found',
-    current: iterator.currentLineInfo.current,
-    charCountBefore: 1, // Include the "\"
+    end: source.currentLineInfo.current,
   );
 }

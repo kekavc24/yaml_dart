@@ -1,50 +1,5 @@
 part of 'character_encoding.dart';
 
-/// ASCII characters not represented/recognized correctly in a `Dart` string.
-/// This is (..maybe?..) great if we also get raw strings as input.
-final _abstractDartStr = <int, int>{
-  0x30: unicodeNull, // 0
-  0x61: bell, // a
-  0x65: asciiEscape, // e
-  0x4E: nextLine, // N
-  0x5F: nbsp, // _
-  0x4C: lineSeparator, // L
-  0x50: paragraphSeparator, // P
-  0x62: backspace, // b
-  0x74: tab, // t
-  0x6E: lineFeed, // n
-  0x76: verticalTab, // v
-  0x66: formFeed, // f
-  0x72: carriageReturn, // r
-};
-
-const _utf8Marker = 0x78;
-const _utf16Marker = 0x75;
-const _utf32Marker = 0x55;
-
-/// Returns the number of hex digits represent by the escaped unicode.
-///   - `x` - 8 bit Unicode, 2 hex digits
-///   - `u` - 16 bit Unicode, 4 hex digits
-///   - `U` - 32 bit Unicode, 8 hex digits
-///
-/// Returns `null` otherwise.
-int? checkHexWidth(int unicode) => switch (unicode) {
-  _utf8Marker => 2,
-  _utf16Marker => 4,
-  _utf32Marker => 8,
-  _ => null,
-};
-
-/// Resolves an escaped character in a double quoted string to its unescaped
-/// form in unicode
-int? resolveDoubleQuotedEscaped(int unicode) {
-  if (unicode case backSlash || slash || space || tab || doubleQuote) {
-    return unicode;
-  }
-
-  return _abstractDartStr[unicode];
-}
-
 extension Flattened on int? {
   /// Converts the UTF char to string if not null.
   String asString() => this == null ? '<null>' : String.fromCharCode(this!);
