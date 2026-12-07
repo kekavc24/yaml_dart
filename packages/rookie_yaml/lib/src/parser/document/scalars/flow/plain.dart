@@ -1,26 +1,12 @@
 import 'package:rookie_yaml/src/parser/delegates/one_pass_scalars/efficient_scalar_delegate.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/flow_scalar_utils.dart';
 import 'package:rookie_yaml/src/parser/parser_utils.dart';
+import 'package:rookie_yaml/src/parser/separation.dart';
 import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart';
+import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart'
+    as encoding;
 import 'package:rookie_yaml/src/scanner/source_iterator.dart';
+import 'package:rookie_yaml/src/scanner/span.dart';
 import 'package:rookie_yaml/src/schema/yaml_node.dart';
-
-/// Characters that must not be parsed as the first character in a plain scalar.
-final _mustNotBeFirst = <int>{
-  mappingKey,
-  mappingValue,
-  blockSequenceEntry,
-};
-
-/// Characters that disrupt normal buffering of characters in a plain scalar.
-final _delimiters = <int>{
-  lineFeed,
-  carriageReturn,
-  space,
-  tab,
-  mappingValue,
-  comment,
-};
 
 /// Parses a scalar with [ScalarStyle.plain].
 ///
@@ -30,7 +16,7 @@ final _delimiters = <int>{
 /// scalar will be resolved.
 ///
 /// Used for testing.
-PreScalar? parsePlain(
+PreScalar parsePlain(
   SourceIterator iterator, {
   required int indent,
   required String charsOnGreedy,
@@ -38,25 +24,21 @@ PreScalar? parsePlain(
   required bool isInFlowContext,
 }) {
   final buffer = StringDelegate();
+  final info = plainParser(
+    iterator,
+    buffer: buffer.onWriteRequest,
+    indent: indent,
+    charsOnGreedy: charsOnGreedy,
+    isImplicit: isImplicit,
+    isInFlowContext: isInFlowContext,
+  );
 
-  if (plainParser(
-        iterator,
-        buffer: buffer.onWriteRequest,
-        indent: indent,
-        charsOnGreedy: charsOnGreedy,
-        isImplicit: isImplicit,
-        isInFlowContext: isInFlowContext,
-      )
-      case ParsedScalarInfo info) {
-    return (
-      // Cannot have leading and trailing whitespace (line breaks included).
-      content: buffer.parsed().scalar.value.trim(),
-      wroteLineBreak: buffer.bufferedLineBreak,
-      scalarInfo: info,
-    );
-  }
-
-  return null;
+  return (
+    // Cannot have leading and trailing whitespace (line breaks included).
+    content: buffer.parsed().scalar.value.trim(),
+    wroteLineBreak: buffer.bufferedLineBreak,
+    scalarInfo: info,
+  );
 }
 
 /// Parses the plain scalar. [charsOnGreedy] may represent the leading
@@ -71,170 +53,189 @@ PreScalar? parsePlain(
 ///
 /// Calls [buffer] for every byte/utf code unit that it reads as valid content
 /// from the [iterator].
-ParsedScalarInfo? plainParser(
-  SourceIterator iterator, {
-  required CharWriter buffer,
+ParsedScalarInfo plainParser(
+  SourceIterator source, {
+  required UnicodeConsumer buffer,
   required int indent,
   required String charsOnGreedy,
   required bool isImplicit,
   required bool isInFlowContext,
 }) {
-  //  Ensure we don't have a `(? | - | : ) + (s-whitespace)` production.
-  if (charsOnGreedy.isEmpty &&
-      _mustNotBeFirst.contains(iterator.current) &&
-      iterator.peekNextChar().isNotNullAnd((c) => c.isWhiteSpace())) {
-    return iterator.current != mappingValue
-        ? null
-        : (
-            scalarStyle: ScalarStyle.plain,
-            scalarIndent: indent,
-            docMarkerType: DocumentMarker.none,
-            hasLineBreak: false,
-            indentOnExit: seamlessIndentMarker,
-            indentDidChange: false,
-            end: iterator.currentLineInfo.current,
-          );
+  // Never start with tabs or whitespace
+  if (charsOnGreedy.isEmpty && source.current.isWhiteSpace()) {
+    throwWithSingleOffset(
+      source,
+      offset: source.currentLineInfo.current,
+      message: 'Plain scalars cannot start with a white space character',
+    );
   }
 
   // Will always be empty or '--' or '---' but not a directive end marker.
-  bufferHelper(charsOnGreedy.codeUnits, buffer);
+  consumeAll(charsOnGreedy.codeUnits, buffer);
 
+  // Document info
   var docMarkerType = DocumentMarker.none;
+  RuneOffset? end;
+
+  // Block-like markers
+  int? indentOnExit;
   var foundLineBreak = false;
-  var end = iterator.currentLineInfo.current;
-  var indentOnExit = seamlessIndentMarker;
 
-  final foldingBuffer = <int>[];
+  // Contextual scan buffer
+  final separationBuffer = <int>[];
 
-  // Plain scalars cannot have trailing whitespaces.
-  void flushFoldingBuffer() {
-    if (foldingBuffer.isNotEmpty) {
-      bufferHelper(foldingBuffer, buffer);
-      foldingBuffer.clear();
-    }
-  }
-
-  // Marks the start of the line or the current offset as the tentative end
-  // offset.
-  void markEndNow({required bool start}) {
-    final lineInfo = iterator.currentLineInfo;
-    end = start ? lineInfo.start : lineInfo.current;
-  }
-
-  chunker:
-  while (!iterator.isEOF) {
-    final char = iterator.current;
-
-    final charBefore = iterator.before;
-    var charAfter = iterator.peekNextChar();
+  // Relies on forward parsing and bypasses look-behinds.
+  lexer:
+  while (!source.isEOF) {
+    var char = source.current;
 
     switch (char) {
-      // Check for the document end markers first always
-      case blockSequenceEntry || period
+      // Document markers
+      case encoding.blockSequenceEntry || encoding.period
           when indent == 0 &&
-              charBefore.isNullOr((c) => c.isLineBreak()) &&
-              charAfter == char:
+              source.before.isNullOr((c) => c.isLineBreak()) &&
+              source.peekNextChar() == char:
         {
-          markEndNow(start: false);
+          final maybeEnd = source.currentLineInfo.current;
 
           docMarkerType = checkForDocumentMarkers(
-            iterator,
-
-            // Minimalistic closure. Assume we have whitespaces and linebreaks
-            // present. Akin to a sequential write.
-            onMissing: foldingBuffer.addAll,
+            source,
+            onMissing: (chars) => consumeAll(chars, buffer),
             throwIfDocEndInvalid: true,
           );
 
-          if (docMarkerType.stopIfParsingDoc) break chunker;
-          flushFoldingBuffer(); // Non-space chars found
+          if (docMarkerType.stopIfParsingDoc) {
+            end = maybeEnd;
+            break lexer;
+          }
         }
 
-      // A mapping key can never be followed by a whitespace. Exit regardless
-      // of whether we folded this scalar before.
-      case mappingValue
-          when charAfter.isNullOr(
-            (c) =>
-                (isInFlowContext && c.isFlowDelimiter()) ||
-                c.isWhiteSpace() ||
-                c.isLineBreak(),
-          ):
-        markEndNow(start: false);
-        break chunker;
-
-      // A look behind condition if encountered while folding the scalar.
-      case comment
-          when charBefore.isNotNullAnd(
-            (c) => c.isWhiteSpace() || c.isLineBreak(),
-          ):
-        markEndNow(start: true);
-        break chunker;
-
-      // A lookahead condition of the rule above before folding the scalar
-      case space || tab when charAfter == comment:
-        markEndNow(start: false);
-        break chunker;
-
-      // Restricted to a single line when implicit. Instead of throwing, exit
-      // and allow parser to determine next course of action
-      case carriageReturn || lineFeed when isImplicit:
-        markEndNow(start: false);
-        break chunker;
-
-      // Attempt to fold by default anytime we see a line break or white space
-      case space || tab || carriageReturn || lineFeed:
+      // ": " grammar. Test for EOF with `isNullOr`. Let the global lexer
+      // handle this in its context.
+      keyScan:
+      case encoding.mappingValue:
         {
-          final (:indentDidChange, :foldIndent, :hasLineBreak) = foldFlowScalar(
-            iterator,
-            scalarBuffer: foldingBuffer.add,
-            minIndent: indent,
-            isImplicit: isImplicit,
-            matcherOnPlain: (charAfter) =>
-                charAfter == mappingValue || charAfter == comment,
-          );
-
-          if (indentDidChange) {
-            markEndNow(start: !iterator.isEOF);
-            indentOnExit = foldIndent;
-            break chunker;
-          } else if (iterator.isEOF) {
-            markEndNow(start: false);
-            break chunker;
+          if (source.peekNextChar().isNullOr(
+            (c) => c.isWhiteSpace() || c.isLineBreak(),
+          )) {
+            end = source.currentLineInfo.current;
+            break lexer;
           }
 
-          foundLineBreak = foundLineBreak || hasLineBreak;
+          buffer(char);
+          source.nextChar();
         }
 
-      case _ when isInFlowContext && char.isFlowDelimiter():
-        markEndNow(start: false);
-        break chunker;
+      // Skip any separation. We *intentionally* don't care about the context
+      // here lest we make this guard too complex.
+      separation:
+      case encoding.space || encoding.tab:
+        {
+          consumeContent(
+            source,
+            consumer: separationBuffer.add,
+            canConsume: (_, current) => current.isWhiteSpace(),
+          );
+
+          // A comment terminates a plain scalar in any context.
+          if (source.current == encoding.comment) {
+            end = source.currentLineInfo.current;
+            break lexer;
+          }
+        }
+
+      // Folding.
+      folding:
+      case encoding.carriageReturn || encoding.lineFeed:
+        {
+          if (isImplicit) {
+            throwWithSingleOffset(
+              source,
+              offset: source.currentLineInfo.current,
+              message: 'An implicit plain scalar cannot span multiple lines',
+            );
+          }
+
+          separationBuffer.clear(); // Trailing white spaces not allowed.
+          var breaks = 0;
+
+          while (source.current.isLineBreak()) {
+            final (indent: scannedIndent, :lineBreakCount) = scanToParsableChar(
+              source,
+              maxIndent: indent,
+            );
+
+            if (scannedIndent == null) {
+              end = source.currentLineInfo.current;
+              break lexer;
+            } else if (scannedIndent < indent) {
+              end = source.currentLineInfo.start;
+              indentOnExit = scannedIndent;
+              break lexer;
+            }
+
+            scanSeparationInline(source); // Trim any leading whitespace.
+            breaks += lineBreakCount;
+          }
+
+          // Avoid folding any line breaks. Plain scalars cannot have trailing
+          // whitespaces.
+          if (source.isEOF || source.current == encoding.comment) {
+            end = source.currentLineInfo.current;
+            break lexer;
+          }
+
+          breaks <= 1 ? buffer(encoding.space) : writeLF(breaks - 1, buffer);
+          foundLineBreak = true;
+        }
 
       default:
         {
-          flushFoldingBuffer();
-          buffer(char);
+          if (isInFlowContext && char.isFlowDelimiter()) {
+            end = source.currentLineInfo.current;
+            break lexer;
+          } else if (separationBuffer.isNotEmpty) {
+            consumeAll(separationBuffer, buffer);
+            separationBuffer.clear();
+          }
 
-          final OnChunk(:sourceEnded) = iterateAndChunk(
-            iterator,
-            onChar: buffer,
-            exitIf: (_, c) => _delimiters.contains(c) || c.isFlowDelimiter(),
-          );
+          // Consume all [nb-char]s
+          while (true) {
+            if (!char.isNonBreakChar()) {
+              throwWithSingleOffset(
+                source,
+                offset: source.currentLineInfo.current,
+                message:
+                    'Plain scalars are restricted to the printable '
+                    'non-break character set',
+              );
+            }
 
-          if (sourceEnded) {
-            markEndNow(start: false);
-            break chunker;
+            buffer(char);
+            source.nextChar();
+            char = source.current;
+
+            if (iteratedIsEOF(char)) {
+              break lexer;
+            } else if (char.isWhiteSpace()) {
+              continue separation;
+            } else if (char.isLineBreak()) {
+              continue folding;
+            } else if (char == encoding.mappingValue) {
+              continue keyScan;
+            }
           }
         }
     }
   }
 
   return (
-    scalarStyle: ScalarStyle.plain,
-    scalarIndent: indent,
     docMarkerType: docMarkerType,
-    indentOnExit: indentOnExit,
+    end: end ?? source.currentLineInfo.current,
     hasLineBreak: foundLineBreak,
-    indentDidChange: indentOnExit != seamlessIndentMarker,
-    end: end,
+    indentDidChange: indentOnExit != null,
+    indentOnExit: indentOnExit ?? seamlessIndentMarker,
+    scalarIndent: indent,
+    scalarStyle: ScalarStyle.plain,
   );
 }
