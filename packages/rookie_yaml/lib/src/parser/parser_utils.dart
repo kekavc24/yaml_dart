@@ -334,7 +334,6 @@ int? skipToParsableChar(
     switch (iterator.current) {
       case carriageReturn || lineFeed:
         {
-          skipCrIfPossible(iterator.current, iterator: iterator);
           iterator.nextChar();
           checkIndent();
         }

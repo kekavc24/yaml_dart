@@ -1,14 +1,31 @@
 import 'dart:math';
+import 'dart:math' as math;
 
 import 'package:rookie_yaml/src/parser/delegates/one_pass_scalars/efficient_scalar_delegate.dart';
 import 'package:rookie_yaml/src/parser/parser_utils.dart';
+import 'package:rookie_yaml/src/parser/separation.dart';
 import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart';
+import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart'
+    as encoding;
 import 'package:rookie_yaml/src/scanner/source_iterator.dart';
+import 'package:rookie_yaml/src/scanner/span.dart';
 import 'package:rookie_yaml/src/schema/yaml_comment.dart';
 import 'package:rookie_yaml/src/schema/yaml_node.dart';
 
-part 'block_header.dart';
-part 'block_utils.dart';
+typedef _MaybeFold =
+    void Function(
+      UnicodeConsumer consumer, {
+      required bool wroteToBuffer,
+      required bool lastLineIndented,
+      required int count,
+    });
+
+typedef _BlockHeader = ({
+  int? trueIndent,
+  ScalarStyle style,
+  _MaybeFold foldFunction,
+  ChompingIndicator indicator,
+});
 
 /// Parses a block scalar. Specifically, [ScalarStyle.literal] or
 /// [ScalarStyle.folded].
@@ -48,258 +65,441 @@ PreScalar parseBlockScalar(
   );
 }
 
+/// Folds line breaks only if  [lastLineIndented] is `false`. Line breaks
+/// between indented lines are never folded.
+@pragma('vm:prefer-inline')
+void _blockFold(
+  UnicodeConsumer consumer, {
+  required bool wroteToBuffer,
+  required bool lastLineIndented,
+  required int lineBreakCount,
+}) {
+  if (lineBreakCount == 1) {
+    // The first `\n` is included as part of the folding in `folded` block
+    // style. We intentionally exclude it if the first line is not empty since
+    // it serves no purpose but a transition from the block scalar header.
+    if (!wroteToBuffer) return;
+    return consumer(encoding.space);
+  }
+
+  // Folding skips the first line break.
+  writeLF(lastLineIndented ? lineBreakCount : lineBreakCount - 1, consumer);
+}
+
+/// Chomps the trailing line breaks of a parsed block scalar.
+///
+/// [ChompingIndicator.strip] - trims all trailing line breaks.
+///
+/// [ChompingIndicator.clip] - excludes the final line break and trims all the
+/// trailing line breaks after it. It degenerates to [ChompingIndicator.strip]
+/// if the scalar is empty or contains only line breaks.
+///
+/// [ChompingIndicator.keep] - no trailing line break is trimmed.
+@pragma('vm:prefer-inline')
+void _chompLineBreaks(
+  ChompingIndicator indicator, {
+  required UnicodeConsumer consumer,
+  required bool wroteToBuffer,
+  required int lineBreakCount,
+}) {
+  // Exclude line breaks from content by default
+  if (indicator == ChompingIndicator.strip) {
+    return;
+  } else if (indicator == ChompingIndicator.clip) {
+    // We clip all line breaks if the scalar is empty.
+    if (!wroteToBuffer) return;
+    return consumer(encoding.lineFeed); // All except final ignored.
+  }
+
+  // Keep all trailing including EOF.
+  writeLF(math.max(1, lineBreakCount), consumer);
+}
+
+@pragma('vm:prefer-inline')
+(_MaybeFold, ScalarStyle)? _checkBlock(int curent) {
+  return switch (curent) {
+    encoding.literal => (
+      (
+        consumer, {
+        required count,
+        lastLineIndented = false,
+        required wroteToBuffer,
+      }) {
+        if (!wroteToBuffer) count -= 1;
+        writeLF(count, consumer);
+      },
+      ScalarStyle.literal,
+    ),
+    encoding.folded => (
+      (
+        consumer, {
+        required count,
+        required lastLineIndented,
+        required wroteToBuffer,
+      }) => _blockFold(
+        consumer,
+        wroteToBuffer: wroteToBuffer,
+        lastLineIndented: lastLineIndented,
+        lineBreakCount: count,
+      ),
+      ScalarStyle.folded,
+    ),
+    _ => null,
+  };
+}
+
+/// Parses block indentation and chomping indicators.
+@pragma('vm:prefer-inline')
+(ChompingIndicator chomping, int? indentIndicator) _extractIndicators(
+  SourceIterator source,
+) {
+  ChompingIndicator? chomping;
+  int? indentIndicator;
+
+  // We only read 2 characters
+  for (var count = 0; count < 2; count++) {
+    final char = source.current;
+
+    if (iteratedIsEOF(char) ||
+        char.isLineBreak() ||
+        char.isWhiteSpace() ||
+        char == encoding.comment) {
+      break;
+    }
+
+    if (char.isDigit()) {
+      // Allows only a single digit between 1 - 9
+      if (indentIndicator != null) {
+        throwWithApproximateRange(
+          source,
+          charCountBefore: 1, // Include the previous digit we read
+          current: source.currentLineInfo.current,
+          message: 'Duplicate indentation indicator found.',
+        );
+      }
+
+      indentIndicator = char - encoding.asciiZero;
+
+      if (indentIndicator < 1 && indentIndicator > 9) {
+        throwWithSingleOffset(
+          source,
+          offset: source.currentLineInfo.current,
+          message:
+              'Invalid block indentation indicator. Value must be '
+              'between 1 - 9',
+        );
+      }
+    } else {
+      // We must not see duplicate chomping indicators or any other char
+      if (chomping != null) {
+        throwWithApproximateRange(
+          source,
+          charCountBefore: 1, // Include the previous digit we read
+          current: source.currentLineInfo.current,
+          message: 'Duplicate chomping indicator found.',
+        );
+      }
+
+      chomping = switch (char) {
+        encoding.plusSign => ChompingIndicator.keep,
+        encoding.blockSequenceEntry => ChompingIndicator.strip,
+        _ => throwWithSingleOffset(
+          source,
+          message:
+              'The current character is not allowed in a block scalar'
+              ' header',
+          offset: source.currentLineInfo.current,
+        ),
+      };
+    }
+
+    source.nextChar();
+  }
+
+  return (chomping ?? ChompingIndicator.clip, indentIndicator);
+}
+
+/// Parses a block scalar's header info.
+@pragma('vm:prefer-inline')
+_BlockHeader _parseBlockHeader(
+  SourceIterator source, {
+  required Consumer<YamlComment> commentConsumer,
+  required int? indentFromParent,
+}) {
+  final block = _checkBlock(source.current);
+
+  if (block == null) {
+    throwWithSingleOffset(
+      source,
+      offset: source.currentLineInfo.current,
+      message: 'The current character is not a valid block scalar indicator',
+    );
+  }
+
+  source.nextChar();
+
+  if (source.isEOF) {
+    return (
+      trueIndent: null,
+      foldFunction: block.$1,
+      style: block.$2,
+      indicator: ChompingIndicator.clip,
+    );
+  }
+
+  final (chomping, indentIndicator) = _extractIndicators(source);
+
+  // Eagerly consume separation. We need to enforce the grammar:
+  //      s-b-comment
+  if (source.current.isWhiteSpace()) {
+    scanSeparationInline(source);
+  } else if (source.current == encoding.comment) {
+    throwWithSingleOffset(
+      source,
+      offset: source.currentLineInfo.current,
+      message: 'A comment must be preceded by a whitespace character',
+    );
+  }
+
+  // Scan inline comment. We want the line breaks!
+  // TODO: Implement after refactoring comments.
+  // if (lexComments(
+  //       source,
+  //       isBlockContext: true,
+  //       truncateEmptyLines: false,
+  //     )?.unsafeCast<BlockMetadata>()
+  //     case final metadata?) {
+  //   commentConsumer(metadata.trailingComments!);
+  // }
+
+  // Block header must terminate with a line break/EOF at all times
+  if (source.isEOF || source.current.isLineBreak()) {
+    return (
+      trueIndent: indentIndicator == null
+          ? null
+          : indentFromParent ?? 0 + indentIndicator,
+      indicator: chomping,
+      foldFunction: block.$1,
+      style: block.$2,
+    );
+  }
+
+  throwWithSingleOffset(
+    source,
+    message: 'The current character is not allowed in a block scalar header',
+    offset: source.currentLineInfo.current,
+  );
+}
+
 /// Parses the block scalar.
 ///
 /// Calls [charBuffer] for every byte/utf code unit that it reads as valid content
 /// from the [iterator]..
 ParsedScalarInfo blockScalarParser(
-  SourceIterator iterator, {
-  required CharWriter charBuffer,
+  SourceIterator source, {
+  required UnicodeConsumer charBuffer,
   required int minimumIndent,
   required int? blockParentIndent,
   required void Function(YamlComment comment) onParseComment,
 }) {
-  var wroteToBuffer = false;
-
-  // TODO: Use a call exactly once util class? Meh for now
-  void blockBuffer(int char) {
-    wroteToBuffer = true;
-    charBuffer(char);
-  }
-
-  var indentOnExit = seamlessIndentMarker;
-  final (:isLiteral, :chomping, :indentIndicator) = _parseBlockHeader(
-    iterator,
-    onParseComment: onParseComment,
+  final headerInfo = _parseBlockHeader(
+    source,
+    commentConsumer: onParseComment,
+    indentFromParent: blockParentIndent,
   );
 
-  int? trueIndent;
+  var wroteToBuffer = false;
+  UnicodeConsumer sink;
 
-  // If not null, we know the indent. Otherwise we have to infer from the first
-  // non-empty line.
-  if (indentIndicator != null) {
-    trueIndent = (blockParentIndent ?? 0) + indentIndicator;
+  // I want this function to be called once. Can Dart help? Maybe.
+  void callOnce(int char) {
+    charBuffer(char);
+    wroteToBuffer = true;
+    sink = charBuffer;
   }
 
-  final lineBreaks = <int>[
-    if (!isLiteral && iterator.current.isLineBreak())
-      skipCrIfPossible(iterator.current, iterator: iterator),
-  ];
+  // Wrapped consumer
+  sink = callOnce;
 
-  var lastWasIndented = false;
-  var didRun = false;
-
-  // Block scalar have no set indent. They infer indent using the first
-  // non-empty line.
-  int? previousMaxIndent;
-
+  //
+  // State that will be hoisted
+  int? indentOnExit;
   var docMarkerType = DocumentMarker.none;
-  var end = iterator.currentLineInfo.current;
+  RuneOffset? end;
+  var foundLineBreak = false;
 
-  // Buffers characters until the end of the current line.
-  bool chunkAndExit(int current) {
-    blockBuffer(current);
+  //
+  // Within parsing context
+  final foldIfCanFold = headerInfo.foldFunction;
+  var trueIndent = headerInfo.trueIndent;
+  int? maxIndent;
+  var lineBreaksToFold = 0;
+  var lastLineWasIndented = false;
 
-    final OnChunk(:sourceEnded) = iterateAndChunk(
-      iterator,
-      onChar: blockBuffer,
-      exitIf: (_, curr) => curr.isLineBreak(),
-    );
-
-    end = iterator.currentLineInfo.current;
-    return sourceEnded;
-  }
-
-  void markRun() {
-    if (didRun) return;
-    didRun = true;
-  }
-
-  blockParser:
-  while (!iterator.isEOF) {
-    final indent = trueIndent ?? minimumIndent;
-    var char = iterator.current;
+  lexer:
+  while (!source.isEOF) {
+    final concreteIndent = trueIndent ?? minimumIndent;
+    var char = source.current;
 
     switch (char) {
-      checkIndent:
-      case carriageReturn || lineFeed:
+      yamlBreaks:
+      case encoding.carriageReturn || encoding.lineFeed:
         {
-          char = skipCrIfPossible(char, iterator: iterator);
+          final scanned = scanToParsableChar(source, maxIndent: concreteIndent);
+          var scannedIndent = scanned.indent;
+          lineBreaksToFold += scanned.lineBreakCount;
+          foundLineBreak = true;
 
-          if (didRun) {
-            lineBreaks.add(char);
+          if (scannedIndent == null) {
+            end = source.currentLineInfo.current;
+            break lexer;
+          } else if (scannedIndent < concreteIndent) {
+            indentOnExit = scannedIndent;
+            end = source.currentLineInfo.start;
+            break lexer;
+          } else if (trueIndent != null) {
+            break;
           }
 
-          final scannedIndent = skipWhitespace(iterator, max: indent).length;
-          final charAfter = iterator.peekNextChar();
-          final hasCharAfter = charAfter != null;
+          // We attempt to infer the indent. We skip any remaining spaces
+          scannedIndent += scanIndent(source, max: null) ?? 0;
+          char = source.current;
 
-          if (charAfter != carriageReturn && charAfter != lineFeed) {
-            // While `YAML` suggested we parse the comment thereafter, it is
-            // better to exit and allow the `root` parser to determine how to
-            // parse it.
-            //
-            // Also check if we need to exit incase a document/directives end
-            // marker is found in a top level scalar
-            if (!hasCharAfter || scannedIndent < indent) {
-              indentOnExit = scannedIndent;
-              iterator.nextChar();
+          if (iteratedIsEOF(char)) {
+            lineBreaksToFold += 1; // EOF as b-break
+            break lexer;
+          } else if (char.isLineBreak()) {
+            maxIndent = math.max(maxIndent ?? 0, scannedIndent);
+            continue yamlBreaks;
+          } else if (char == encoding.tab) {
+            // Fold everything we had before.
+            foldIfCanFold(
+              sink,
+              wroteToBuffer: wroteToBuffer,
+              lastLineIndented: false, // No indent; not possible.
+              count: lineBreaksToFold,
+            );
 
-              // If we have more characters, our actual scalar starts where the
-              // current line starts since the indent change caused the exit.
-              end = hasCharAfter
-                  ? iterator.currentLineInfo.start
-                  : iterator.currentLineInfo.current;
-              break blockParser;
+            lineBreaksToFold = 0;
+
+            // Consume any separation/whitespace.
+            consumeContent(
+              source,
+              consumer: sink,
+              canConsume: (_, value) => value.isWhiteSpace(),
+            );
+
+            lastLineWasIndented = true;
+
+            // If empty, this cannot be used for indentation.
+            if (source.current.isLineBreak()) {
+              maxIndent = math.max(maxIndent ?? 0, scannedIndent);
+              continue yamlBreaks;
             }
-
-            // Attempt to infer indent if null
-            if (trueIndent == null) {
-              final (
-                :inferredIndent,
-                :isEmptyLine,
-                :startsWithTab,
-              ) = _inferIndent(
-                iterator,
-                buffer: blockBuffer,
-                scannedIndent: scannedIndent,
-                callBeforeTabWrite: () => _maybeFoldLF(
-                  blockBuffer,
-                  isLiteral: isLiteral,
-                  wroteToBuffer: wroteToBuffer,
-                  lastNonEmptyWasIndented: false, // Not possible with no indent
-                  lineBreaks: lineBreaks,
-                ),
-              );
-
-              if (isEmptyLine) {
-                previousMaxIndent = max(previousMaxIndent ?? 0, inferredIndent);
-              } else if (previousMaxIndent != null &&
-                  previousMaxIndent > inferredIndent) {
-                throwWithApproximateRange(
-                  iterator,
-                  message:
-                      'A previous empty line was more indented with '
-                      '$previousMaxIndent space(s). Indent must be at least'
-                      ' equal to or greater than this indent.',
-                  current: iterator.currentLineInfo.current,
-                  charCountBefore: inferredIndent,
-                );
-              } else {
-                trueIndent = inferredIndent;
-              }
-
-              lastWasIndented = startsWithTab || lastWasIndented;
-            }
-          } else {
-            // Avoid calling [iterator.currentLineInfo] multiple times for
-            // sequential line breaks (inefficient). Repeatedly skip all.
-            char = charAfter!;
-            iterator.nextChar();
-            markRun();
-            continue checkIndent;
           }
 
-          iterator.nextChar();
-          markRun();
-          end = iterator.currentLineInfo.start;
+          // This isn't the most indented line!
+          if (maxIndent != null && maxIndent > scannedIndent) {
+            throwWithApproximateRange(
+              source,
+              message:
+                  'A previous line indented with $maxIndent space(s). '
+                  'Indent must be greater or equal to [$maxIndent]',
+              current: source.currentLineInfo.current,
+              charCountBefore: scannedIndent + 1,
+            );
+          }
+
+          trueIndent = scannedIndent;
         }
 
-      case blockSequenceEntry || period
+      // Document markers.
+      case encoding.blockSequenceEntry || encoding.period
           when trueIndent == 0 &&
-              iterator.before.isNotNullAnd((c) => c.isLineBreak()):
+              source.before.isNotNullAnd((c) => c.isLineBreak()) &&
+              char == source.peekNextChar():
         {
           // Ends when we see first "-" of "---" or "." of "..."
-          final maybeEnd = iterator.currentLineInfo.current;
+          final maybeEnd = source.currentLineInfo.current;
 
           docMarkerType = checkForDocumentMarkers(
-            iterator,
-            onMissing: (chars) => bufferHelper(chars, blockBuffer),
+            source,
+            onMissing: (chars) => consumeAll(chars, sink),
             throwIfDocEndInvalid: true,
           );
 
           if (docMarkerType.stopIfParsingDoc) {
             end = maybeEnd;
-            break blockParser;
+            break lexer;
           }
         }
 
-      case space || tab:
+      // Possiblly indented
+      case encoding.space || encoding.tab:
         {
-          final canFold = lineBreaks.length > 1;
-
-          // Only empty lines separating folded lines and indented line are
+          // Only empty lines separating folded lines and indented lines are
           // ignored. See folded section productions [180] & [181].
-          if (!isLiteral && !wroteToBuffer && canFold) {
-            _maybeFoldLF(
-              blockBuffer,
-              isLiteral: false,
-              wroteToBuffer: true,
-              lastNonEmptyWasIndented: false,
-              lineBreaks: lineBreaks,
-            );
-          } else if (canFold || wroteToBuffer) {
-            bufferHelper(lineBreaks, blockBuffer);
+          // TODO(test): I refactored code which had a convoluted conditon here!
+          if (lineBreaksToFold > 1 || wroteToBuffer) {
+            writeLF(lineBreaksToFold, sink);
           }
 
-          lastWasIndented = true;
-          lineBreaks.clear();
+          lineBreaksToFold = 0;
+          lastLineWasIndented = true;
 
-          if (chunkAndExit(char)) break blockParser;
+          consumeContent(
+            source,
+            consumer: sink,
+            canConsume: (_, char) => char.isWhiteSpace(),
+          );
         }
 
       default:
         {
-          // All block scalar styles only accept printable characters.
-          if (!char.isPrintable()) {
+          if (!char.isNonBreakChar()) {
             throwWithSingleOffset(
-              iterator,
+              source,
+              offset: source.currentLineInfo.current,
               message:
-                  'Block scalar styles are restricted to the printable '
+                  'Block scalars are restricted to the printable '
                   'character set',
-              offset: iterator.currentLineInfo.current,
             );
-          }
-
-          if (lastWasIndented) {
-            bufferHelper(lineBreaks, blockBuffer);
-            lineBreaks.clear();
-            lastWasIndented = false;
+          } else if (lastLineWasIndented) {
+            writeLF(lineBreaksToFold, sink);
+            lastLineWasIndented = false;
           } else {
-            _maybeFoldLF(
-              blockBuffer,
-              isLiteral: isLiteral,
+            foldIfCanFold(
+              sink,
               wroteToBuffer: wroteToBuffer,
-              lastNonEmptyWasIndented: lastWasIndented,
-              lineBreaks: lineBreaks,
+              lastLineIndented: lastLineWasIndented,
+              count: lineBreaksToFold,
             );
           }
 
-          if (chunkAndExit(char)) break blockParser;
+          lineBreaksToFold = 0;
+          consumeContent(
+            source,
+            consumer: sink,
+            canConsume: (_, current) => current.isNonBreakChar(),
+          );
         }
     }
   }
 
   _chompLineBreaks(
-    chomping,
-    buffer: blockBuffer,
+    headerInfo.indicator,
+    consumer: sink,
     wroteToBuffer: wroteToBuffer,
-
-    // Treat the only line break as a trailing one if no content was ever
-    // present or we completely drained the source.
-    lineBreaks:
-        (didRun && lineBreaks.isEmpty && (!wroteToBuffer || iterator.isEOF))
-        ? (lineBreaks..add(lineFeed))
-        : lineBreaks,
+    lineBreakCount: lineBreaksToFold,
   );
 
   return (
-    scalarStyle: isLiteral ? ScalarStyle.literal : ScalarStyle.folded,
-    scalarIndent: trueIndent ?? minimumIndent,
-    indentOnExit: indentOnExit,
-    indentDidChange: indentOnExit != seamlessIndentMarker,
     docMarkerType: docMarkerType,
-    hasLineBreak: indentOnExit != seamlessIndentMarker || wroteToBuffer,
-    end: end,
+    hasLineBreak: foundLineBreak,
+    scalarStyle: headerInfo.style,
+    indentDidChange: indentOnExit != null,
+    scalarIndent: trueIndent ?? minimumIndent,
+    end: end ?? source.currentLineInfo.current,
+    indentOnExit: indentOnExit ?? seamlessIndentMarker,
   );
 }

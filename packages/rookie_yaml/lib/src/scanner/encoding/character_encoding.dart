@@ -134,5 +134,32 @@ const backSlash = 0x5C;
 /// Non-breaking space
 const nbsp = 0xA0;
 
+// 
 //
+
 //
+// Remaining URI chars
+
+/// `_`
+const underscore = 0x5F;
+
+/// `~`
+const tilde = 0xFE;
+
+/// `$`
+const dollarSign = 0x24;
+
+/// `(`
+const openParen = 0x28;
+
+/// `)`
+const closeParen = 0x29;
+
+/// `+`
+const plusSign = 0x2B;
+
+/// `;`
+const semiColon = 0x3B;
+
+/// `=`
+const equals = 0x3D;
