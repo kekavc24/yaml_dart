@@ -98,6 +98,10 @@ extension CharUtils on int {
   ///   - Line break i.e. `\r` or `\n`
   bool isNonSpaceChar() => !isWhiteSpace() && !isLineBreak() && isPrintable();
 
+  /// Whether this is a non-break char.
+  bool isNonBreakChar() =>
+      !isByteOrderMark() && !isLineBreak() && isPrintable();
+
   /// Whether the current character is the unicode BOM (byte order mark)
   /// `U+FEFF`.
   bool isByteOrderMark({bool checkLE = false}) =>
