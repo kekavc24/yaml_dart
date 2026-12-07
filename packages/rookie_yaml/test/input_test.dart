@@ -37,6 +37,7 @@ targets:
 
   group('Passes', () {
     test('Same input, same output (no BOM)', () {
+      checkInput(YamlSource.simpleString(yaml));
       checkInput(YamlSource.string(yaml));
       checkInput(YamlSource.utf8(utf8.encode(yaml)));
       checkInput(YamlSource.fixedUtf16(Uint16List.fromList(yaml.codeUnits)));
@@ -209,12 +210,13 @@ targets:
     test('Replaces the maximal subpart in UTF-8', () {
       /*
        * Excerpt from the unicode standard table 3-11.
+       *  - 0xE2 replaced with 0xF5
        *
-       *      | Bytes  | E1 | 80 |  E2  | F0 | 91 | 92 | F1 | BF |  41  |
+       *      | Bytes  | E1 | 80 |  F5  | F0 | 91 | 92 | F1 | BF |  41  |
        *      |++++++++|+++++++++++++++++++++++++++++++++++++++++++++
        *      | Output |   FFFD  | FFFD |     FFFD     |   FFFD  | 0041 |
       */
-      const input = <int>[0xE1, 0x80, 0xE2, 0xF0, 0x91, 0x92, 0xF1, 0xBF, 0x41];
+      const input = <int>[0xE1, 0x80, 0xF5, 0xF0, 0x91, 0x92, 0xF1, 0xBF, 0x41];
       final output = decodeUtf8(input.iterator, true).toList();
 
       check(output.length).equals(5);
