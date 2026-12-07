@@ -1,9 +1,14 @@
+import 'dart:convert';
+
 /// Byte range for a UTF-8 byte sequence. (start and end inclusive)
 typedef _MinMax = (int, int);
 
 /// A decoded `unicode` grapheme cluster and the number of UTF-8 bytes or UTF-16
 /// code units represented by the `span`.
 typedef Unicode = ({int span, int unicode});
+
+/// Empty stub.
+const Unicode empty = (span: 0, unicode: -1);
 
 extension UtfUtils on int {
   String readableHex() => '0x${toRadixString(16)}';
@@ -32,63 +37,79 @@ _MinMax _unicodeSecondByteRange(int firstByte) => switch (firstByte) {
   _ => _uniformByteRange,
 };
 
+typedef _MalformedHandler = int Function(String error);
+
+@pragma('vm:prefer-inline')
+_MalformedHandler _utfMalformedHandler(bool replaceMalformed) =>
+    replaceMalformed
+    ? (_) => unicodeReplacementCharacterRune
+    : (message) => throw StateError(message);
+
 /// Decodes a UTF-8 byte [source] and allows no malformed byte sequences. This
 /// implementaton is based on The Unicode Standard, Version 17.0.
-Iterable<Unicode> decodeUtf8Strict(Iterator<int> source) sync* {
-  var canRead = source.moveNext();
+Iterable<Unicode> decodeUtf8(Iterator<int> utf, bool replaceMalformed) sync* {
+  var canRead = utf.moveNext();
   if (!canRead) return;
 
   const boundary = 7;
   var offset = 0;
+  final handler = _utfMalformedHandler(replaceMalformed);
 
-  /// Moves the cursor forward and returns whether more characters can be read.
+  /// Moves the cursor forward and indicates if more characters can be read.
   bool move() {
     if (canRead) {
       ++offset;
-      return canRead = source.moveNext();
+      return canRead = utf.moveNext();
     }
 
     return false;
   }
 
   /// Reads the next byte if possible. Otherwise, throws.
-  int takeNext(int count, int remaining) {
-    if (move()) return source.current;
-
-    throw StateError(
-      'Missing bytes in the byte sequence.\n'
-      '\tCurrent offset: $offset\n'
-      '\tRemaining unread bytes: $remaining',
-    );
-  }
+  int? takeNext() => move() ? utf.current : null;
 
   /// Obtains the bits stored in the leading byte of a "n"-byte-sequence where
   /// "n" >= 1. Also returns the number of bytes ahead that should be read.
-  (int count, int highs) unpack(int byte) {
+  ({int count, int highs}) unpack(int byte) {
     final (mask, continuation) = switch (byte >> 4) {
       15 => (boundary, 3), // 1111 0uuu & 111 -> uuu
       14 => (0xF, 2), // 1110 zzzz & 1111 -> zzzz
       _ => (0x1F, 1), //  110y yyyy & 11111 -> yyyyy
     };
 
-    return (continuation, (byte & mask));
+    return (count: continuation, highs: (byte & mask));
   }
 
   /// Reads the trailing bytes of a UTF-8 byte sequence.
-  int readTrailingBytes(int count, int highs, int firstByte) {
+  ({int decoded, int remainder}) trailing(int count, int highs, int firstByte) {
     const distributed = 0x3F;
     var taken = count;
 
     // The second byte is the most sensitive.
-    var buffer = takeNext(count, taken);
+    var buffer = takeNext();
+
+    if (buffer == null) {
+      return (
+        decoded: handler(
+          'Missing bytes in the byte sequence.\n'
+          '\tCurrent offset: $offset\n'
+          '\tRemaining unread bytes: $taken',
+        ),
+        remainder: taken,
+      );
+    }
+
     final secondByteRange = _unicodeSecondByteRange(firstByte);
 
     if (!secondByteRange.hasValue(buffer)) {
-      throw StateError(
-        'Invalid continuation byte after the first byte.\n'
-        '\tFirst byte: ${firstByte.readableHex()}\n'
-        '\tSecond byte: ${buffer.readableHex()}\n'
-        '\tExpected byte range: ${secondByteRange.toRange()}',
+      return (
+        decoded: handler(
+          'Invalid continuation byte after the first byte.\n'
+          '\tFirst byte: ${firstByte.readableHex()}\n'
+          '\tSecond byte: ${buffer.readableHex()}\n'
+          '\tExpected byte range: ${secondByteRange.toRange()}',
+        ),
+        remainder: taken,
       );
     }
 
@@ -96,40 +117,59 @@ Iterable<Unicode> decodeUtf8Strict(Iterator<int> source) sync* {
     --taken;
 
     while (taken > 0) {
-      final value = takeNext(count, taken);
-      if (_uniformByteRange.hasValue(value)) {
-        buffer = (value & distributed) | (buffer << 6);
-        --taken;
-        continue;
+      final value = takeNext();
+
+      if (value == null || !_uniformByteRange.hasValue(value)) {
+        return (
+          decoded: handler(
+            'Invalid continuation byte:\n'
+            '\tCurrent byte: ${value?.readableHex()}\n'
+            '\tExpected byte range: ${_uniformByteRange.toRange()}',
+          ),
+          remainder: taken,
+        );
       }
 
-      throw StateError(
-        'Invalid continuation byte:\n'
-        '\tCurrent byte: ${value.readableHex()}\n'
-        '\tExpected byte range: ${_uniformByteRange.toRange()}',
-      );
+      buffer = (value & distributed) | (buffer! << 6);
+      --taken;
     }
 
-    return buffer;
+    return (decoded: buffer!, remainder: 0);
   }
 
-  do {
-    final byte = source.current;
+  Unicode singleRead(int byte) => (span: 1, unicode: byte);
 
-    // ASCII character.
-    if (byte.bitLength <= boundary) {
-      yield (span: 1, unicode: byte);
-    } else if (byte < 0xC2 || byte > 0xF4) {
-      // First byte must in the range of C2 - F4
-      throw StateError(
-        '${byte.readableHex()} cannot be the first byte in a UTF-8 byte'
-        ' sequence.',
-      );
-    } else {
-      final (count, highs) = unpack(byte);
-      yield (span: count + 1, unicode: readTrailingBytes(count, highs, byte));
+  do {
+    var byte = utf.current;
+
+    switch (byte) {
+      // ASCII
+      case > 0 && <= 0x7F:
+        move();
+        yield singleRead(byte);
+
+      // First byte of N-byte code sequence
+      case >= 0xC2 && <= 0xF4:
+        {
+          final (:count, :highs) = unpack(byte);
+          final (:decoded, :remainder) = trailing(count, highs, byte);
+
+          // Include leading byte
+          yield (span: (count - remainder) + 1, unicode: decoded);
+
+          if (remainder <= 0) move();
+        }
+
+      default:
+        yield singleRead(
+          handler(
+            '${byte.readableHex()} cannot be the first byte in a UTF-8 byte'
+            ' sequence.',
+          ),
+        );
+        move();
     }
-  } while (move());
+  } while (canRead);
 }
 
 /// Allowed surrogate range.
@@ -147,44 +187,62 @@ typedef _Converter = int Function(int value);
 /// In all other cases, the code units must be in the range of 0x00 - 0xFFFF
 /// (inclusive on both ends).
 @pragma('vm:prefer-inline')
-Iterable<Unicode> _decodeUtf16Strict(Iterator<int> source) sync* {
+Iterable<Unicode> _decodeUtf16(Iterator<int> utf, bool replaceMalformed) sync* {
   /// Checks if a code unit is a trailing surrogate pair.
   bool isTrailingSurrogate(int codeUnit) => (codeUnit & 0xFC00) == 0xDC00;
 
-  /// Reads the surrogate pairs.
-  int readSurrogatePair(int high) {
-    if (!source.moveNext()) {
-      throw StateError(
-        'Missing trailing low-surrogate code unit after ${high.readableHex()}.',
+  final handler = _utfMalformedHandler(replaceMalformed);
+  var read = utf.moveNext();
+
+  while (read) {
+    final codeUnit = utf.current;
+
+    if (!_surrogateRange.hasValue(codeUnit)) {
+      yield (
+        span: 1,
+        unicode: codeUnit < 0 || codeUnit > 0xFFFF
+            ? handler(
+                'Invalid code unit "${codeUnit.readableHex()}" not in range of '
+                '0x00 - 0xFFFF encountered.',
+              )
+            : codeUnit,
       );
+      read = utf.moveNext();
+      continue;
+    } else if (!utf.moveNext()) {
+      // No more UTF-16 code units.
+      yield (
+        span: 1,
+        unicode: handler(
+          'Missing trailing low-surrogate code unit after '
+          '${codeUnit.readableHex()}.',
+        ),
+      );
+      return;
     }
 
-    final low = source.current;
+    final lowSurrogate = utf.current;
 
-    if (isTrailingSurrogate(high) || !isTrailingSurrogate(low)) {
-      throw StateError(
-        'Invalid surrogate pairs found in the byte source.\n'
-        '\tHigh-surrogate code unit: ${high.readableHex()}\n'
-        '\tLow-surrogate code unit: ${low.readableHex()}',
+    if (isTrailingSurrogate(codeUnit) || !isTrailingSurrogate(lowSurrogate)) {
+      yield (
+        span: 1,
+        unicode: handler(
+          'Invalid surrogate pairs found in the byte source.\n'
+          '\tHigh-surrogate code unit: ${codeUnit.readableHex()}\n'
+          '\tLow-surrogate code unit: ${lowSurrogate.readableHex()}',
+        ),
       );
+
+      // Force decoder to eval the low surrogate as a high surrogate.
+      continue;
     }
 
-    return 0x10000 + ((high & 0x3FF) << 10) + (low & 0x3FF);
-  }
+    yield (
+      span: 2,
+      unicode: 0x10000 + ((codeUnit & 0x3FF) << 10) + (lowSurrogate & 0x3FF),
+    );
 
-  while (source.moveNext()) {
-    final codeUnit = source.current;
-
-    if (_surrogateRange.hasValue(codeUnit)) {
-      yield (span: 2, unicode: readSurrogatePair(codeUnit));
-    } else if (codeUnit < 0 || codeUnit > 0xFFFF) {
-      throw StateError(
-        'Invalid code unit "${codeUnit.readableHex()}" not in range of '
-        '0x00 - 0xFFFF encountered.',
-      );
-    } else {
-      yield (span: 1, unicode: codeUnit);
-    }
+    read = utf.moveNext();
   }
 }
 
@@ -194,25 +252,23 @@ Iterable<Unicode> _decodeUtf16Strict(Iterator<int> source) sync* {
 /// Any surrogate code units are considered ill-formed. In all other cases,
 /// the code units must be in the range of 0x00 - 0x10FFFF.
 @pragma('vm:prefer-inline')
-Iterable<int> _decodeUtf32Strict(Iterator<int> source) sync* {
-  bool notInRange(int value) => value < 0 || value > 0x10FFFF;
+Iterable<int> _decodeUtf32(Iterator<int> source, bool replaceMalformed) sync* {
+  final handler = _utfMalformedHandler(replaceMalformed);
 
   while (source.moveNext()) {
     final codeUnit = source.current;
 
-    if (notInRange(codeUnit)) {
-      throw StateError(
-        'Invalid code unit "${codeUnit.readableHex()}" not in range of '
-        '0x00 - 0x10FFFF encountered.',
-      );
-    } else if (_surrogateRange.hasValue(codeUnit)) {
-      throw StateError(
-        'Ill-formed surrogate code unit "${codeUnit.readableHex()}" not allowed'
-        'in UTF-32.',
-      );
-    }
-
-    yield codeUnit;
+    yield codeUnit < 0 || codeUnit > 0x10FFFF
+        ? handler(
+            'Invalid code unit "${codeUnit.readableHex()}" not in range of '
+            '0x00 - 0x10FFFF encountered.',
+          )
+        : _surrogateRange.hasValue(codeUnit)
+        ? handler(
+            'Ill-formed surrogate code unit "${codeUnit.readableHex()}" not'
+            ' allowed in UTF-32.',
+          )
+        : codeUnit;
   }
 }
 
@@ -234,20 +290,27 @@ int utf32Converter(int codeUnit) =>
 /// Helper function for obtaining the [_Converter] and [_WideDecoder] for
 /// `UTF-16` if [isUtf16] is `true`. Otherwise, defaults to `UTF-32`.
 @pragma('vm:prefer-inline')
-(_Converter, _WideDecoder) _wideUtfHelper(bool isUtf16) => isUtf16
-    ? (utf16Converter, (i) => _decodeUtf16Strict(i).iterator)
+(_Converter, _WideDecoder) _wideUtfHelper(
+  bool isUtf16,
+  bool replaceMalformed,
+) => isUtf16
+    ? (utf16Converter, (i) => _decodeUtf16(i, replaceMalformed).iterator)
     : (
         utf32Converter,
-        ((i) => SpannedIterator.fixed(1, _decodeUtf32Strict(i).iterator)),
+        ((i) => SpannedIterator.fixed(
+          1,
+          _decodeUtf32(i, replaceMalformed).iterator,
+        )),
       );
 
 /// Decodes a `UTF-16` or `UTF-32` [input] whose source is an [Iterator].
 Iterator<Unicode> iteratorDecodeUtfMin16(
   Iterator<int> input, {
   required bool isUtf16,
+  required bool replaceMalformed,
 }) {
   if (!input.moveNext()) return Iterable<Unicode>.empty().iterator;
-  final (converter, decoder) = _wideUtfHelper(isUtf16);
+  final (converter, decoder) = _wideUtfHelper(isUtf16, replaceMalformed);
   final peeked = input.current;
   final unread = Iterable.withIterator(() => input);
   return decoder(
@@ -255,9 +318,6 @@ Iterator<Unicode> iteratorDecodeUtfMin16(
         .iterator,
   );
 }
-
-/// Empty stub.
-const Unicode empty = (span: 0, unicode: -1);
 
 /// A callback that obtains the span from its iterator.
 typedef Spanned<Iter extends Iterator<int>> = int Function(Iter iterator);
