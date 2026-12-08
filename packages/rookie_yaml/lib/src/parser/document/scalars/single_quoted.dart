@@ -1,5 +1,4 @@
 import 'package:rookie_yaml/src/parser/delegates/one_pass_scalars/efficient_scalar_delegate.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/flow_scalar_utils.dart';
 import 'package:rookie_yaml/src/parser/parser_utils.dart';
 import 'package:rookie_yaml/src/parser/separation.dart';
 import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart'
@@ -68,6 +67,9 @@ ParsedScalarInfo singleQuotedParser(
       quotes:
       case encoding.singleQuote:
         {
+          consumeAll(separationBuffer, buffer);
+          separationBuffer.clear();
+
           if (source.peekNextChar() == encoding.singleQuote) {
             buffer(char);
             source.nextChar();

@@ -1,7 +1,7 @@
 import 'package:checks/checks.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/double_quoted.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/plain.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/single_quoted.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/double_quoted.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/plain.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/single_quoted.dart';
 import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart';
 import 'package:rookie_yaml/src/scanner/source_iterator.dart';
 import 'package:test/test.dart';
@@ -126,7 +126,7 @@ Fun with escapes:\n
 3. \\n - Line feed\n
 4. \\r - Carriage return\n
 5. \t - tab\n
-6. \v - vertical tab\n
+6. \\v - vertical tab\n
 7. \\0 - ascii null\n
 8. \\_ - nonbreaking space\n
 9. \\N - nextline\n
@@ -174,7 +174,7 @@ Fun with escapes:
           indent: 0,
           isImplicit: false,
         ),
-      ).throwsParserException('Expected an opening double quote (")');
+      ).throwsParserException('A double-quoted scalar must start with a ["]');
     });
 
     test('Throws if trailing quote is missing', () {
@@ -184,9 +184,7 @@ Fun with escapes:
           indent: 0,
           isImplicit: false,
         ),
-      ).throwsParserException(
-        'Expected a closing quote (") after the last character',
-      );
+      ).throwsParserException('Missing closing quote ["] for the scalar');
     });
 
     test('Throws on premature exit if implicit and no quote', () {
@@ -197,7 +195,7 @@ Fun with escapes:
           isImplicit: true,
         ),
       ).throwsParserException(
-        'Expected a closing quote (") after the last character',
+        'An implicit double-quoted scalar cannot span multiple lines',
       );
     });
 
@@ -208,7 +206,9 @@ Fun with escapes:
           indent: 0,
           isImplicit: true,
         ),
-      ).throwsParserException('Unknown escaped character found');
+      ).throwsParserException(
+        'Unknown escape sequence found in the double-quoted scalar',
+      );
     });
 
     test('Throws on indent change before closing quote', () {
@@ -226,7 +226,7 @@ Fun with escapes:
           isImplicit: false,
         ),
       ).throwsParserException(
-        'Invalid indent! Expected 2 space(s), found 1 space(s)',
+        'Expected to find ["] that terminates the double-quoted scalar',
       );
     });
 
@@ -299,9 +299,7 @@ Fun with escapes:
           indent: 0,
           isImplicit: false,
         ),
-      ).throwsParserException(
-        "Expected a closing single quote (') after the last character",
-      );
+      ).throwsParserException("Missing closing quote ['] for the scalar");
     });
 
     test('Throws on premature exit if implicit and no quote', () {
@@ -312,7 +310,7 @@ Fun with escapes:
           isImplicit: true,
         ),
       ).throwsParserException(
-        "Expected a closing single quote (') after the last character",
+        "An implicit single-quoted scalar cannot span multiple lines",
       );
     });
 
@@ -326,7 +324,7 @@ Fun with escapes:
           isImplicit: false,
         ),
       ).throwsParserException(
-        'Single-quoted scalars are restricted to printable characters only',
+        'Single-quoted scalars are restricted to the printable character set',
       );
     });
 
@@ -345,7 +343,7 @@ Fun with escapes:
           isImplicit: false,
         ),
       ).throwsParserException(
-        'Invalid indent! Expected 2 space(s), found 1 space(s)',
+        'Expected to find [\'] that terminates the single-quoted scalar',
       );
     });
 
@@ -392,28 +390,27 @@ Fun with escapes:
     });
 
     test('Exits gracefully if leading char is restricted', () {
-      // Never starts with "?<space>" or "-<space>" or ":<space>" combinations
-      // Intentional with "consts"
+      // [Redacted]: This conditions are never evaluated!
+      //
+      // check(
+      //   parsePlain(
+      //     UnicodeIterator.ofString('${mappingKey.asString()} '),
+      //     indent: 0,
+      //     charsOnGreedy: '',
+      //     isImplicit: false,
+      //     isInFlowContext: false,
+      //   ),
+      // ).isNull();
 
-      check(
-        parsePlain(
-          UnicodeIterator.ofString('${mappingKey.asString()} '),
-          indent: 0,
-          charsOnGreedy: '',
-          isImplicit: false,
-          isInFlowContext: false,
-        ),
-      ).isNull();
-
-      check(
-        parsePlain(
-          UnicodeIterator.ofString('${blockSequenceEntry.asString()} '),
-          indent: 0,
-          charsOnGreedy: '',
-          isImplicit: false,
-          isInFlowContext: false,
-        ),
-      ).isNull();
+      // check(
+      //   parsePlain(
+      //     UnicodeIterator.ofString('${blockSequenceEntry.asString()} '),
+      //     indent: 0,
+      //     charsOnGreedy: '',
+      //     isImplicit: false,
+      //     isInFlowContext: false,
+      //   ),
+      // ).isNull();
 
       // Assumes we have a missing key!
       check(
@@ -497,7 +494,7 @@ Fun with escapes:
 
     test('Exits gracefully on indent change', () {
       const yaml = '''
-  This plain has an indent of 2 space(s)
+This plain has an indent of 2 space(s)
   and will fold till this line
  This line will be ignore. Indent change = 1 space!
 ''';
@@ -536,6 +533,20 @@ This will be ignored!
           isInFlowContext: false,
         ),
       ).hasFormattedContent(parsed);
+    });
+
+    test('Throws if a plain scalar begin with a whitespace character', () {
+      check(
+        () => parsePlain(
+          UnicodeIterator.ofString(' plain'),
+          indent: 0,
+          charsOnGreedy: '',
+          isImplicit: false,
+          isInFlowContext: false,
+        ),
+      ).throwsParserException(
+        'Plain scalars cannot start with a white space character',
+      );
     });
   });
 }

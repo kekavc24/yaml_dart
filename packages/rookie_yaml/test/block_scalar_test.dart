@@ -1,5 +1,5 @@
 import 'package:checks/checks.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/block/block_scalar.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/block_scalar.dart';
 import 'package:rookie_yaml/src/scanner/source_iterator.dart';
 import 'package:rookie_yaml/src/schema/yaml_comment.dart';
 import 'package:test/test.dart';
@@ -85,9 +85,8 @@ $indent
           blockParentIndent: null,
           onParseComment: comments.add,
         ),
-      ).throwsWithMessage<RangeError>(
+      ).throwsParserException(
         'Invalid block indentation indicator. Value must be between 1 - 9',
-        (r) => r.message,
       );
 
       // 10 is a double digit. Will throw without checking range. The first
@@ -100,9 +99,7 @@ $indent
           blockParentIndent: null,
           onParseComment: comments.add,
         ),
-      ).throwsParserException(
-        'Invalid block indentation indicator. Value must be between 1 - 9',
-      );
+      ).throwsParserException('Duplicate indentation indicator found.');
     });
 
     test('Throws if duplicate chomping indicators are declared', () {
@@ -117,9 +114,7 @@ $indent
           blockParentIndent: null,
           onParseComment: comments.add,
         ),
-      ).throwsParserException(
-        'Duplicate chomping indicators not allowed!',
-      );
+      ).throwsParserException('Duplicate chomping indicator found.');
     });
 
     test('Throws if no separation space is present before comment', () {
@@ -135,7 +130,7 @@ $indent
           onParseComment: comments.add,
         ),
       ).throwsParserException(
-        'Expected a whitespace character before the start of the comment',
+        'A comment must be preceded by a whitespace/line break character',
       );
     });
 
@@ -178,8 +173,8 @@ $indent
             onParseComment: comments.add,
           ),
         ).throwsParserException(
-          'A previous empty line was more indented with 4 space(s). '
-          'Indent must be at least equal to or greater than this indent.',
+          'A previous line indented with 4 space(s). Indent must be greater or'
+          ' equal to [4]',
         );
       }
     });

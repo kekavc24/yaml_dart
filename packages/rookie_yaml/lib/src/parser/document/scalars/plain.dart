@@ -116,14 +116,19 @@ ParsedScalarInfo plainParser(
       case encoding.mappingValue:
         {
           if (source.peekNextChar().isNullOr(
-            (c) => c.isWhiteSpace() || c.isLineBreak(),
+            (c) =>
+                c.isWhiteSpace() ||
+                c.isLineBreak() ||
+                (isInFlowContext && c.isFlowDelimiter()),
           )) {
             end = source.currentLineInfo.current;
             break lexer;
           }
 
+          consumeAll(separationBuffer, buffer);
           buffer(char);
           source.nextChar();
+          separationBuffer.clear();
         }
 
       // Skip any separation. We *intentionally* don't care about the context
@@ -148,14 +153,10 @@ ParsedScalarInfo plainParser(
       folding:
       case encoding.carriageReturn || encoding.lineFeed:
         {
-          if (isImplicit) {
-            throwWithSingleOffset(
-              source,
-              offset: source.currentLineInfo.current,
-              message: 'An implicit plain scalar cannot span multiple lines',
-            );
-          }
+          // We don't know the full context. Let it be handled globally.
+          if (isImplicit) break lexer;
 
+          foundLineBreak = true;
           separationBuffer.clear(); // Trailing white spaces not allowed.
           var breaks = 0;
 
@@ -180,13 +181,19 @@ ParsedScalarInfo plainParser(
 
           // Avoid folding any line breaks. Plain scalars cannot have trailing
           // whitespaces.
-          if (source.isEOF || source.current == encoding.comment) {
+          if (source.isEOF ||
+              source.current == encoding.comment ||
+              (isInFlowContext && source.current.isFlowDelimiter())) {
             end = source.currentLineInfo.current;
             break lexer;
           }
 
-          breaks <= 1 ? buffer(encoding.space) : writeLF(breaks - 1, buffer);
-          foundLineBreak = true;
+          // Prefer folding into the separation buffer. Plain scalars can also
+          // be used in a flow context where it is highly prone to trailing
+          // whitespaces.
+          breaks <= 1
+              ? separationBuffer.add(encoding.space)
+              : writeLF(breaks - 1, separationBuffer.add);
         }
 
       default:
@@ -223,6 +230,9 @@ ParsedScalarInfo plainParser(
               continue folding;
             } else if (char == encoding.mappingValue) {
               continue keyScan;
+            } else if (isInFlowContext && char.isFlowDelimiter()) {
+              end = source.currentLineInfo.current;
+              break lexer;
             }
           }
         }

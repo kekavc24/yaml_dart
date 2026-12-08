@@ -1,5 +1,4 @@
 import 'package:rookie_yaml/src/parser/delegates/one_pass_scalars/efficient_scalar_delegate.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/flow_scalar_utils.dart';
 import 'package:rookie_yaml/src/parser/parser_utils.dart';
 import 'package:rookie_yaml/src/parser/separation.dart';
 import 'package:rookie_yaml/src/scanner/encoding/character_encoding.dart';
@@ -113,6 +112,7 @@ ParsedScalarInfo doubleQuotedParser(
       terminate:
       case encoding.doubleQuote:
         ++quotes;
+        consumeAll(separationBuffer, buffer);
         source.nextChar();
         break lexer;
 
@@ -194,11 +194,11 @@ ParsedScalarInfo doubleQuotedParser(
           source.nextChar();
           char = source.current;
 
+          consumeAll(separationBuffer, buffer);
+          separationBuffer.clear();
+
           // Flush the separation buffer if line break is escaped.
           if (char.isLineBreak()) {
-            consumeAll(separationBuffer, buffer);
-            separationBuffer.clear();
-
             // Manually exclude the line break
             source.nextChar();
             final manualIndent = scanIndent(source, max: indent);
@@ -259,12 +259,10 @@ ParsedScalarInfo doubleQuotedParser(
 
             buffer(normalized);
             source.nextChar();
-            separationBuffer.clear(); // Dead content
             break;
           } else if (_resolveDoubleQuotedEscaped(char) case final escaped?) {
             buffer(escaped);
             source.nextChar();
-            separationBuffer.clear(); // Dead content
             break;
           }
 

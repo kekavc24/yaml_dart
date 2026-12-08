@@ -1,4 +1,3 @@
-import 'dart:math';
 import 'dart:math' as math;
 
 import 'package:rookie_yaml/src/parser/delegates/one_pass_scalars/efficient_scalar_delegate.dart';
@@ -112,7 +111,11 @@ void _chompLineBreaks(
   }
 
   // Keep all trailing including EOF.
-  writeLF(math.max(1, lineBreakCount), consumer);
+  final count = math.max(1, lineBreakCount);
+
+  // We have an EOF here and not content. We can't chomp an empty scalar.
+  if (count <= 1 && !wroteToBuffer) return;
+  writeLF(count, consumer);
 }
 
 @pragma('vm:prefer-inline')
@@ -180,7 +183,7 @@ void _chompLineBreaks(
 
       indentIndicator = char - encoding.asciiZero;
 
-      if (indentIndicator < 1 && indentIndicator > 9) {
+      if (indentIndicator < 1 || indentIndicator > 9) {
         throwWithSingleOffset(
           source,
           offset: source.currentLineInfo.current,
@@ -253,31 +256,25 @@ _BlockHeader _parseBlockHeader(
   //      s-b-comment
   if (source.current.isWhiteSpace()) {
     scanSeparationInline(source);
+
+    if (source.current == encoding.comment) {
+      commentConsumer(parseComment(source).comment);
+    }
   } else if (source.current == encoding.comment) {
     throwWithSingleOffset(
       source,
       offset: source.currentLineInfo.current,
-      message: 'A comment must be preceded by a whitespace character',
+      message:
+          'A comment must be preceded by a whitespace/line break character',
     );
   }
-
-  // Scan inline comment. We want the line breaks!
-  // TODO: Implement after refactoring comments.
-  // if (lexComments(
-  //       source,
-  //       isBlockContext: true,
-  //       truncateEmptyLines: false,
-  //     )?.unsafeCast<BlockMetadata>()
-  //     case final metadata?) {
-  //   commentConsumer(metadata.trailingComments!);
-  // }
 
   // Block header must terminate with a line break/EOF at all times
   if (source.isEOF || source.current.isLineBreak()) {
     return (
       trueIndent: indentIndicator == null
           ? null
-          : indentFromParent ?? 0 + indentIndicator,
+          : (indentFromParent ?? 0) + indentIndicator,
       indicator: chomping,
       foldFunction: block.$1,
       style: block.$2,
@@ -442,15 +439,17 @@ ParsedScalarInfo blockScalarParser(
           // TODO(test): I refactored code which had a convoluted conditon here!
           if (lineBreaksToFold > 1 || wroteToBuffer) {
             writeLF(lineBreaksToFold, sink);
+            lineBreaksToFold = 0;
           }
 
-          lineBreaksToFold = 0;
           lastLineWasIndented = true;
 
+          // Bypass the default consumer and consume the current line to
+          // preserve its "indented" status.
           consumeContent(
             source,
             consumer: sink,
-            canConsume: (_, char) => char.isWhiteSpace(),
+            canConsume: (_, char) => char.isNonBreakChar(),
           );
         }
 

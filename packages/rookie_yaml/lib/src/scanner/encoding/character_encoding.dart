@@ -134,7 +134,7 @@ const backSlash = 0x5C;
 /// Non-breaking space
 const nbsp = 0xA0;
 
-// 
+//
 //
 
 //

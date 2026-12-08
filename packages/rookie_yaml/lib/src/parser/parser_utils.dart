@@ -1,7 +1,6 @@
 import 'package:rookie_yaml/rookie_yaml.dart' as encoding;
 import 'package:rookie_yaml/rookie_yaml.dart';
 import 'package:rookie_yaml/src/parser/document/document_events.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/block/block_scalar.dart';
 import 'package:rookie_yaml/src/schema/yaml_comment.dart';
 
 typedef Consumer<T> = void Function(T value);
@@ -475,4 +474,30 @@ BlockElementInfo _skipToBlockElementChar(
   }
 
   return (indentOrSeparation: indent, composeMap: false);
+}
+
+/// Throws if document/directive end markers are encountered while parsing a
+/// scalar that is [ScalarStyle.doubleQuoted] or [ScalarStyle.singleQuoted].
+void throwIfDocEndInQuoted(
+  SourceIterator iterator, {
+  required void Function(List<int> chars) onDocMissing,
+  required int quoteChar,
+}) {
+  final start = iterator.currentLineInfo.current;
+
+  if (checkForDocumentMarkers(
+        iterator,
+        onMissing: onDocMissing,
+        throwIfDocEndInvalid: true,
+      )
+      case DocumentMarker.directiveEnd || DocumentMarker.documentEnd) {
+    throwWithRangedOffset(
+      iterator,
+      message:
+          'Expected a (${quoteChar.asString()}) before the current document'
+          ' was terminated',
+      start: start,
+      end: iterator.currentLineInfo.current,
+    );
+  }
 }
