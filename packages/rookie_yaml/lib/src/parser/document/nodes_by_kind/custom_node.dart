@@ -10,10 +10,10 @@ import 'package:rookie_yaml/src/parser/document/flow_nodes/flow_sequence.dart';
 import 'package:rookie_yaml/src/parser/document/node_properties.dart';
 import 'package:rookie_yaml/src/parser/document/node_utils.dart';
 import 'package:rookie_yaml/src/parser/document/nodes_by_kind/node_kind.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/block/block_scalar.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/double_quoted.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/plain.dart';
-import 'package:rookie_yaml/src/parser/document/scalars/flow/single_quoted.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/block_scalar.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/double_quoted.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/plain.dart';
+import 'package:rookie_yaml/src/parser/document/scalars/single_quoted.dart';
 import 'package:rookie_yaml/src/parser/document/state/parser_state.dart';
 import 'package:rookie_yaml/src/parser/parser_utils.dart';
 import 'package:rookie_yaml/src/scanner/source_iterator.dart';
@@ -254,16 +254,6 @@ R parseCustomScalar<R, Obj>(
           isImplicit: isImplicit,
           isInFlowContext: isInFlowContext,
         );
-
-        if (info == null) {
-          throwWithRangedOffset(
-            iterator,
-            message:
-                'Dirty parser state. Failed to parse a custom plain scalar',
-            start: delegate.nodeSpan.nodeStart,
-            end: iterator.currentLineInfo.current,
-          );
-        }
 
         return completionHelper(info, delegate, onComplete);
       }
